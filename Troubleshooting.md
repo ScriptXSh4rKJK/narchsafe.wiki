@@ -4,10 +4,20 @@
 ```
 ERROR: Stale pacman lock detected: /var/lib/pacman/db.lck
 ```
-
-A previous pacman session ended abnormally. Make sure pacman is not running, then:
 ```bash
+ps aux | grep pacman
 sudo rm /var/lib/pacman/db.lck
+```
+
+---
+
+## Another instance is already running
+```
+ERROR: Another instance is already running (PID 12345)
+```
+```bash
+ps aux | grep narchsafe
+sudo rm /run/narchsafe.lock   # only if the process is gone
 ```
 
 ---
@@ -16,63 +26,105 @@ sudo rm /var/lib/pacman/db.lck
 ```
 ERROR: Insufficient disk space: 312.4 MB available, 512.0 MB required
 ```
-
-Either free up space or lower the threshold in the config:
 ```ini
 min_free_mb = 256
 ```
-
-You can also clean up old backups manually:
 ```bash
-ls /var/lib/narchsafe/backups/
+ls -lt /var/lib/narchsafe/backups/
 sudo rm -rf /var/lib/narchsafe/backups/2025-01-15_10-00-00
+```
+
+Or point backups to a bigger disk:
+```ini
+backup_base = /mnt/external/narchsafe-backups
 ```
 
 ---
 
-## Telegram notifications not working
-
-Check in order:
-
-1. Token and `chat_id` are correct in `/etc/narchsafe.conf`
-2. `curl` is installed: `which curl`
-3. Root has internet access: `sudo curl https://api.telegram.org`
-4. Test manually:
+## pacman fails with keyring errors
 ```bash
-curl -s "https://api.telegram.org/bot<TOKEN>/sendMessage" \
-  --data-urlencode "chat_id=<CHAT_ID>" \
-  --data-urlencode "text=test"
+sudo pacman -Sy archlinux-keyring
+sudo pacman-key --populate archlinux
+sudo narchsafe
 ```
 
 ---
 
 ## Rollback says no backup found
-```
-ERROR: No complete backups found in /var/lib/narchsafe/backups
-```
+```bash
+# Check which backups are complete
+for d in /var/lib/narchsafe/backups/*/; do
+  [ -f "$d/.complete" ] && echo "OK  $d" || echo "BAD $d"
+done
 
-Possible causes:
-- The backup didn't finish — the `.complete` sentinel file is missing inside the backup directory
-- Wrong backup directory — check with: `narchsafe --show-config`
+# Check the configured path
+narchsafe --show-config | grep backup_base
+```
 
 ---
 
-## System still won't boot after rollback
+## Packages missing from cache during rollback
+```bash
+# Download from Arch Linux Archive
+sudo pacman -U "https://archive.archlinux.org/packages/l/linux/linux-6.12.1.arch1-1-x86_64.pkg.tar.zst"
 
-Use a live USB and open `recovery.txt` from inside the backup directory — it has a full manual recovery guide for your specific situation (Btrfs, ZFS, or plain partition).
-
-See also: [[Rollback#manual-rollback--from-a-live-usb]]
+# Prevention: keep more versions in cache
+sudo paccache -rk3
+```
 
 ---
 
-## Degraded systemctl status warning
-```
-  System is degraded — some units have failed.
-  Run 'systemctl --failed' for details.
+## Telegram notifications not working
+```bash
+which curl
+sudo curl -s https://api.telegram.org
+
+TOKEN="123456789:AAxxxxxxxxxxxxxxxx"
+CHAT="123456789"
+curl -s "https://api.telegram.org/bot${TOKEN}/sendMessage" \
+  --data-urlencode "chat_id=${CHAT}" \
+  --data-urlencode "text=test from narchsafe"
 ```
 
-This is a **warning**, not a critical failure — the update still completes. To inspect which units failed:
+Also: send `/start` to your bot in Telegram first.
+
+---
+
+## Desktop notifications not appearing
+```bash
+sudo pacman -S libnotify
+```
+
+If installed but not working: you are outside a desktop session. Use Telegram.
+
+---
+
+## Kernel check triggers unexpected rollback
+```ini
+kernel_fresh_secs = 600
+```
+```bash
+journalctl -b | grep -i "mkinitcpio\|vmlinuz\|kernel"
+```
+
+---
+
+## System degraded after update
 ```bash
 systemctl --failed
-journalctl -u unit-name -n 50
+journalctl -u failed-unit-name -n 100
+sudo systemctl restart failed-unit-name
+```
+
+Note: `degraded` is a warning and does not trigger rollback. Only `critical`/`maintenance` states do.
+
+---
+
+## Where to find logs
+```bash
+tail -f /var/log/narchsafe.log
+journalctl -t narchsafe -n 50
+journalctl -u narchsafe.service -n 50
+cat /var/lib/narchsafe/backups/DATE/update.log
+cat /var/lib/narchsafe/backups/DATE/rollback.log
 ```

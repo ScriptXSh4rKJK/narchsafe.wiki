@@ -1,65 +1,100 @@
 # Configuration
 
-The config file lives at `/etc/narchsafe.conf`.
-All keys are optional — missing keys fall back to their defaults.
+Config file: `/etc/narchsafe.conf`
+All keys are optional — missing keys use compiled-in defaults.
+```bash
+sudo nano /etc/narchsafe.conf
+sudo narchsafe --config /other.conf   # alternate file for one run
+narchsafe --show-config               # print active config
+```
 
-## Options
+---
+
+## Backup
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `backup_base` | path | `/var/lib/narchsafe/backups` | Directory where backups are stored |
-| `pacman_cache` | path | `/var/cache/pacman/pkg` | Pacman package cache (needed for rollback) |
-| `log_file` | path | `/var/log/narchsafe.log` | Log file path |
-| `keep_count` | int | `5` | Number of backups to keep (older ones are pruned) |
-| `boot_compress` | bool | `no` | `yes` = archive `/boot` as tar.gz, `no` = `cp -a` |
-| `min_free_mb` | int | `512` | Minimum free disk space in MB before aborting |
-| `auto_rollback` | bool | `yes` | Automatically roll back if update or post-update checks fail |
-| `snapshot` | bool | `yes` | Create a Btrfs/ZFS snapshot before updating |
-| `notify_libnotify` | bool | `no` | Desktop notifications via `notify-send` |
-| `notify_telegram` | bool | `no` | Telegram bot notifications |
+| `backup_base` | path | `/var/lib/narchsafe/backups` | Root directory for all backups. Created automatically. |
+| `keep_count` | int >= 1 | `5` | How many backups to keep. Older ones pruned after a successful update. |
+| `min_free_mb` | int | `512` | Minimum free disk space in MB. Update aborts if not met. |
+| `boot_compress` | bool | `no` | `no` = `cp -a` (faster). `yes` = `tar.gz` (smaller). |
 
-Valid boolean values: `yes`/`no`, `true`/`false`, `on`/`off`, `1`/`0`.
+## Pacman / Update
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `pacman_cache` | path | `/var/cache/pacman/pkg` | Used during rollback to find old package files. |
+| `auto_rollback` | bool | `yes` | Roll back automatically if update or checks fail. |
+
+## Snapshots
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `snapshot` | bool | `yes` | Create a read-only FS snapshot before updating. Skipped silently on non-Btrfs/ZFS. |
+
+## Post-update checks
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `kernel_fresh_secs` | int | `300` | Max age (seconds) of `/boot/vmlinuz-linux` after a kernel update. Increase on slow machines. |
+
+## Logging and locking
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `log_file` | path | `/var/log/narchsafe.log` | Created automatically, mode 0600. |
+| `lock_file` | path | `/run/narchsafe.lock` | Prevents parallel runs. Lives on tmpfs. |
+
+## Notifications - Desktop
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `notify_libnotify` | bool | `no` | Desktop popups via `notify-send`. Requires `libnotify` and a running desktop session. |
+
+## Notifications - Telegram
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `notify_telegram` | bool | `no` | Send updates to a Telegram bot. |
+| `telegram_token` | string | (empty) | Bot token from @BotFather. |
+| `telegram_chat_id` | string | (empty) | Your personal or group chat ID. |
+| `telegram_api_url` | URL | `https://api.telegram.org` | Override for proxies or self-hosted instances. |
 
 ---
 
-## Telegram notifications
+## Boolean values
 
-### 1. Create a bot
+`yes`/`no`, `true`/`false`, `on`/`off`, `1`/`0` — case-insensitive.
 
-Open [@BotFather](https://t.me/BotFather) in Telegram and run:
-```
-/newbot
-```
-
-Save the token it gives you — it looks like `123456789:AAxxxxxxxxxxxxxxxx`.
-
-### 2. Get your chat_id
-
-Send any message to your new bot, then open this URL in a browser:
-```
-https://api.telegram.org/bot<YOUR_TOKEN>/getUpdates
-```
-
-Find `"chat":{"id":XXXXXXXX}` in the response — that number is your `chat_id`.
-
-### 3. Add to config
+Inline comments supported:
 ```ini
-notify_telegram   = yes
-telegram_token    = 123456789:AAxxxxxxxxxxxxxxxx
-telegram_chat_id  = 123456789
+keep_count = 3   # only keep 3 backups
+boot_compress = yes ; compress /boot
 ```
 
 ---
 
-## Example config
+## Full example config
 ```ini
-backup_base       = /var/lib/narchsafe/backups
-keep_count        = 5
-boot_compress     = no
-auto_rollback     = yes
-snapshot          = yes
+# Backup
+backup_base    = /var/lib/narchsafe/backups
+keep_count     = 5
+min_free_mb    = 512
+boot_compress  = no
 
-notify_telegram   = yes
-telegram_token    = 123456789:AAxxxxxxxxxxxxxxxx
-telegram_chat_id  = 123456789
+# Update
+auto_rollback  = yes
+
+# Snapshot
+snapshot       = yes
+
+# Post-update checks
+kernel_fresh_secs = 300
+
+# Telegram
+notify_telegram  = yes
+telegram_token   = 123456789:AAxxxxxxxxxxxxxxxx
+telegram_chat_id = 123456789
 ```
+
+See [[Notifications]] for step-by-step Telegram setup.

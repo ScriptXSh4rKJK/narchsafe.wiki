@@ -1,60 +1,89 @@
 # How It Works
 
-## Flow diagram
+## Full flow diagram
 ```mermaid
 flowchart TD
-    A([sudo narchsafe]) --> B[Check pacman lock]
-    B --> C[Check for pending updates\npacman -Qu]
-    C -->|nothing to update| Z([Exit: system is up to date])
-    C -->|updates available| D[Create backup directory]
-    D --> E[Btrfs / ZFS snapshot\nif enabled]
-    E --> F[Full backup\n/boot · /etc · pacman DB · package versions]
-    F --> G[pacman -Syu --noconfirm]
-    G -->|failed| RB[Auto-rollback]
-    G -->|success| H[Save versions_after.txt]
-    H --> I{systemctl\nis-system-running}
-    I -->|running| J{Was the kernel updated?}
-    I -->|critical| RB
-    J -->|no| OK([Done ✓])
-    J -->|yes| K[Check vmlinuz freshness\nand module directory]
-    K -->|ok| OK
-    K -->|failed| RB
-    RB --> L{Rollback successful?}
-    L -->|yes| M([System rolled back ✓])
-    L -->|no| N([Manual recovery needed\nsee recovery.txt])
+    A([sudo narchsafe]) --> B[Acquire lock]
+    B --> C[Check stale pacman lock]
+    C --> D[Check free disk space]
+    D --> E[pacman -Qu: any updates?]
+    E -->|nothing| Z([Exit 0 - up to date])
+    E -->|updates| F[Create backup dir YYYY-MM-DD_HH-MM-SS]
+    F --> G{snapshot = yes?}
+    G -->|Btrfs| H[btrfs subvolume snapshot -r /]
+    G -->|ZFS| I[zfs snapshot dataset@narchsafe-...]
+    G -->|other FS| J
+    H --> J[Full backup]
+    I --> J
+    J --> K[Write .complete sentinel]
+    K --> L[Write recovery.txt]
+    L --> M[pacman -Syu --noconfirm]
+    M -->|exit != 0| RB
+    M -->|exit 0| N[Save versions_after.txt]
+    N --> O[systemctl is-system-running]
+    O -->|critical/maintenance| RB[Auto-rollback]
+    O -->|running/degraded| P{kernel updated?}
+    P -->|no| OK([Exit 0 - done])
+    P -->|yes| Q[Check vmlinuz mtime + modules]
+    Q -->|ok| OK
+    Q -->|stale/missing| RB
+    RB --> R[Restore /boot]
+    R --> S[pacman -U old packages]
+    S --> T[pacman -Rns new packages]
+    T --> U{rollback ok?}
+    U -->|yes| V([Exit 7 - rolled back])
+    U -->|no| W([Exit 5 - manual recovery needed])
 ```
 
-## Backup layout
+---
 
-Every backup is a timestamped directory:
+## Module map
+
+| Module | File | Responsibility |
+|--------|------|----------------|
+| Entry point | `main.c` | Argument parsing, signal setup, mode dispatch |
+| Config | `cfg.c` | Parse `/etc/narchsafe.conf`, apply defaults |
+| Logging | `log.c` | syslog + file + stderr/stdout |
+| Locking | `lock.c` | flock-based single-instance lock |
+| Process | `proc.c` | Safe fork/execve helpers with SAFE_ENV |
+| Backup | `backup.c` | /boot, /etc, pacman DB, package lists |
+| Checks | `checks.c` | pacman lock, systemctl health, kernel freshness |
+| Snapshot | `snapshot.c` | Detect Btrfs/ZFS, create snapshots |
+| Update | `update.c` | Run pacman -Syu, orchestrate post-checks |
+| Rollback | `rollback.c` | Restore /boot, downgrade/remove packages |
+| Notify | `notify.c` | notify-send and Telegram |
+| Utilities | `utils.c` | Free space, timestamps, backup pruning |
+
+---
+
+## Backup directory layout
 ```
-/var/lib/narchsafe/backups/2025-03-08_14-22-07/
-├── .complete              ← sentinel file: absent means backup is incomplete
-├── packages.txt           ← explicitly installed packages  (pacman -Qqe)
-├── versions_before.txt    ← all package versions BEFORE the update
-├── versions_after.txt     ← all package versions AFTER the update
-├── boot/                  ← /boot copy          (boot_compress = no)
-├── boot_backup.tar.gz     ← /boot archive        (boot_compress = yes)
-├── etc_backup.tar.gz      ← /etc archive
-├── pacman_local_db/       ← copy of /var/lib/pacman/local
-├── update.log             ← raw pacman -Syu output
-├── rollback.log           ← written if rollback was triggered
-└── recovery.txt           ← step-by-step manual recovery guide
+/var/lib/narchsafe/backups/
++-- 2025-03-08_14-22-07/
+    +-- .complete              <- sentinel: absent = backup incomplete
+    +-- packages.txt           <- pacman -Qqe
+    +-- versions_before.txt    <- all versions BEFORE update
+    +-- versions_after.txt     <- all versions AFTER update
+    +-- boot/                  <- /boot copy        (boot_compress = no)
+    +-- boot_backup.tar.gz     <- /boot archive      (boot_compress = yes)
+    +-- etc_backup.tar.gz      <- /etc archive
+    +-- pacman_local_db/       <- /var/lib/pacman/local copy
+    +-- update.log             <- raw pacman -Syu output
+    +-- rollback.log           <- written if rollback triggered
+    +-- recovery.txt           <- manual recovery guide
 ```
 
-## How rollback works
-
-1. Restores `/boot` from the backup archive or directory copy
-2. Reads `versions_before.txt` (saved before the update)
-3. Compares against the current package state (`pacman -Q`)
-4. Finds old package files in `/var/cache/pacman/pkg`
-5. Runs `pacman -U` to downgrade changed packages
-6. Runs `pacman -Rns` to remove packages that were added during the update
+---
 
 ## Security design
 
-- All child processes use `execve()` with a minimal hardcoded environment — no shell, no PATH lookup
-- All file descriptors opened with `O_CLOEXEC`; pipes created with `pipe2(O_CLOEXEC)`
-- File existence checks use `open()+fstat()` instead of `access()` to prevent TOCTOU races
-- Backup dirs and log files created with mode `0600`/`0700`
-- Binary built with `-fstack-protector-strong -fPIE -pie -Wl,-z,relro,-z,now,-z,noexecstack`
+| Mechanism | Detail |
+|-----------|--------|
+| No shell | All children use `execve()` - never `system()` or `popen()` |
+| Minimal environment | Children receive only PATH, HOME, LANG via SAFE_ENV[] |
+| No PATH search | All binary paths hardcoded at compile time |
+| O_CLOEXEC everywhere | FDs do not leak across fork+exec |
+| pipe2(O_CLOEXEC) | Atomic pipe creation - no race with fcntl() |
+| No TOCTOU | Existence checks use open()+fstat() instead of access() |
+| 0600/0700 permissions | Backup dirs and logs are not world-readable |
+| Hardened binary | -fstack-protector-strong -fPIE -pie -Wl,-z,relro,-z,now,-z,noexecstack |

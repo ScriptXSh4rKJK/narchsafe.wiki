@@ -4,73 +4,120 @@
 
 With `auto_rollback = yes` (default), narchsafe rolls back automatically when:
 
-- `pacman -Syu` exits with a non-zero code
-- `systemctl is-system-running` reports a critical state after the update
-- The kernel was updated but `vmlinuz` was not refreshed (broken install)
-
-Terminal output looks like this:
+| Trigger | Condition |
+|---------|-----------|
+| pacman failure | `pacman -Syu` exits non-zero |
+| Critical state | `systemctl is-system-running` returns `maintenance`, `stopping`, etc. |
+| Broken kernel | Kernel package updated but vmlinuz mtime older than `kernel_fresh_secs` |
 ```
   Triggering auto-rollback: kernel install check failed
   [Rollback 1/4] Restoring /boot...
   [Rollback 2/4] Loading pre-update package list...
   [Rollback 3/4] Reading current package state...
   [Rollback 4/4] Applying package rollback...
-    downgrade: linux                        6.12.2.arch1-1 -> 6.12.1.arch1-1
-    downgrade: linux-headers                6.12.2.arch1-1 -> 6.12.1.arch1-1
-
+    downgrade: linux          6.12.2.arch1-1 -> 6.12.1.arch1-1
+    downgrade: linux-headers  6.12.2.arch1-1 -> 6.12.1.arch1-1
   System rolled back to pre-update state.
 ```
 
+Exit code: **7** (update failed, rollback succeeded).
+
 ---
 
-## Manual rollback — from a working shell
+## Manual rollback - from a working shell
 ```bash
-# Roll back to the latest backup
 sudo narch-rollback --last
-
-# Roll back from a specific backup
 sudo narchsafe rollback /var/lib/narchsafe/backups/2025-03-08_14-22-07
 ```
 
 ---
 
-## Manual rollback — from a live USB
+## Manual rollback - from a live USB
 
-If the system won't boot, every backup directory contains `recovery.txt` with
-full step-by-step instructions. It covers:
+### Step 1 - Boot Arch Linux live USB
 
-- Restoring `/boot` (both tar.gz and directory formats)
-- Restoring `/etc`
-- Restoring the pacman database
-- Manual `pacman -U` downgrade from cache
-- Btrfs and ZFS snapshot rollback
-
-### Quick steps from a live USB
+### Step 2 - Mount your system
 ```bash
-# 1. Mount the system
+lsblk
 mount /dev/sdXY /mnt
-mount /dev/sdXZ /mnt/boot   # only if /boot is a separate partition
+mount /dev/sdXZ /mnt/boot        # if /boot is separate
+mount /dev/sdXEFI /mnt/boot/efi  # if using EFI
+```
 
-# 2. Restore /boot (if boot_compress = yes was used)
+### Step 3 - Restore /boot
+```bash
+# If boot_compress = yes:
 tar -xpzf /mnt/var/lib/narchsafe/backups/DATE/boot_backup.tar.gz -C /mnt
 
-# 3. chroot and run auto-rollback
+# If boot_compress = no:
+cp -a /mnt/var/lib/narchsafe/backups/DATE/boot/. /mnt/boot/
+```
+
+### Step 4 - chroot and run rollback
+```bash
 arch-chroot /mnt
 narch-rollback --last
+```
+
+### Step 5 - Reboot
+```bash
+exit
+umount -R /mnt
+reboot
+```
+
+---
+
+## Restoring /etc manually
+```bash
+# Full restore
+tar -xpzf /var/lib/narchsafe/backups/DATE/etc_backup.tar.gz -C /
+
+# Single file
+tar -xpzf /var/lib/narchsafe/backups/DATE/etc_backup.tar.gz -C / etc/fstab
+
+# List archive contents
+tar -tzf /var/lib/narchsafe/backups/DATE/etc_backup.tar.gz | grep filename
+```
+
+---
+
+## Restoring the pacman database
+```bash
+cp -a /var/lib/narchsafe/backups/DATE/pacman_local_db/. /var/lib/pacman/local/
+```
+
+---
+
+## Comparing versions before and after
+```bash
+diff \
+  /var/lib/narchsafe/backups/DATE/versions_before.txt \
+  /var/lib/narchsafe/backups/DATE/versions_after.txt
 ```
 
 ---
 
 ## If a package is missing from cache
-
-If the old version of a package isn't in `/var/cache/pacman/pkg`, narchsafe skips it and warns you:
-```
-  skip (not in cache): somepackage 1.2.3-1
-  Warning: 2 package(s) were not in cache.
-```
-
-Download the package manually from the Arch archive:
 ```bash
-# Find the package at https://archive.archlinux.org/packages/
-sudo pacman -U https://archive.archlinux.org/packages/s/somepackage/somepackage-1.2.3-1-x86_64.pkg.tar.zst
+grep "^linux " /var/lib/narchsafe/backups/DATE/versions_before.txt
+sudo pacman -U "https://archive.archlinux.org/packages/l/linux/linux-6.12.1.arch1-1-x86_64.pkg.tar.zst"
 ```
+
+---
+
+## The recovery.txt file
+
+Every backup contains `recovery.txt` with exact commands for that specific backup.
+```bash
+cat /var/lib/narchsafe/backups/DATE/recovery.txt
+```
+
+---
+
+## If rollback fails
+
+1. Read `recovery.txt` in the backup directory
+2. Check `rollback.log` for what failed
+3. Download missing packages from https://archive.archlinux.org/packages/
+4. Use the Btrfs/ZFS snapshot as last resort - see [[Snapshots]]
